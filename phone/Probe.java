@@ -12,7 +12,49 @@ import java.util.concurrent.*;
 
 public class Probe extends Activity {
     TextView status;
-    Button login, test, open, logout;
+    Button login, device, test, open, logout, check, restart;
+    boolean ready, pending, signedIn, resumed, confirmed;
+    int attempts;
+    String failure="";
+    final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
+    final Runnable poll=()->{if(!closed && resumed && pending)account();};
+
+    void begin(String type){
+        if(!ready || pending || signedIn)return;
+        pending=true;
+        confirmed=false;
+        attempts=0;
+        failure="";
+        login.setEnabled(false);
+        device.setEnabled(false);
+        restart.setEnabled(false);
+        check.setEnabled(false);
+        status.setText("Начинаю вход…");
+        send(3,"account/login/start",obj("type",type));
+    }
+    void finishWait(){
+        timer.removeCallbacks(poll);
+        stopService(new Intent(this,LoginWait.class));
+        loginId="";
+        pending=false;
+        open.setVisibility(View.GONE);
+        open.setOnClickListener(null);
+        restart.setEnabled(true);
+        check.setEnabled(ready);
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        resumed=true;
+        if(ready && !signedIn && !loginId.isEmpty()){
+            timer.removeCallbacks(poll);
+            account();
+        }
+    }
+    @Override protected void onPause(){
+        resumed=false;
+        timer.removeCallbacks(poll);
+        super.onPause();
+    }
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     volatile Process child;
     volatile boolean closed;
@@ -38,7 +80,7 @@ public class Probe extends Activity {
         int pad=(int)(24*getResources().getDisplayMetrics().density);
         layout.setPadding(pad,pad*3,pad,pad);
         TextView title=new TextView(this);
-        title.setText("MD3  /  ChatGPT 0.2");
+        title.setText("MD3  /  ChatGPT 0.3");
         title.setTextSize(26);
         layout.addView(title);
         status=new TextView(this);
@@ -46,12 +88,15 @@ public class Probe extends Activity {
         status.setPadding(0,pad,0,pad);
         status.setText("Запускаю Codex на телефоне…");
         layout.addView(status);
-        login=button("Войти через ChatGPT",()-> {
-            login.setEnabled(false);
-            status.setText("Запрашиваю код устройства…");
-            send(3,"account/login/start",obj("type","chatgptDeviceCode"));
-        });
+        login=button("Войти через браузер без кода",()->begin("chatgpt"));
+        device=button("Запасной вход по коду",()->begin("chatgptDeviceCode"));
         login.setEnabled(false);
+        device.setEnabled(false);
+        check=button("Проверить вход без нового кода",()->{
+            attempts=0;
+            account();
+        });
+        check.setEnabled(false);
         open=button("Открыть сайт OpenAI",()->{});
         open.setVisibility(View.GONE);
         test=button("Отправить один тестовый запрос",()->{
@@ -62,7 +107,14 @@ public class Probe extends Activity {
         test.setEnabled(false);
         logout=button("Выйти из ChatGPT",()->send(6,"account/logout",obj()));
         logout.setVisibility(View.GONE);
-        button("Перезапустить",this::recreate);
+        restart=button("Перезапустить",this::recreate);
+        button("Отменить ожидание",()->{
+            if(!pending)return;
+            if(!loginId.isEmpty())send(7,"account/login/cancel",obj("loginId",loginId));
+            else {recreate();return;}
+            finishWait();
+            account();
+        });
         ScrollView scroll=new ScrollView(this);
         scroll.addView(layout);
         setContentView(scroll);
@@ -86,7 +138,7 @@ public class Probe extends Activity {
             File home=getFilesDir();
             File work=new File(home,"empty");
             work.mkdirs();
-            ProcessBuilder pb=new ProcessBuilder(getApplicationInfo().nativeLibraryDir+"/libcodex.so","app-server","--listen", "stdio://");
+            ProcessBuilder pb=new ProcessBuilder(getApplicationInfo().nativeLibraryDir+"/libcodex.so","app-server","--listen", "stdio://","-c","cli_auth_credentials_store=\"file\"");
             pb.directory(work);
             File ca=new File(getCacheDir(),"trusted-roots.crt");
             try {roots=NetworkCheck.roots(ca);} catch(Exception ignored){roots=0;}
@@ -104,7 +156,7 @@ public class Probe extends Activity {
             child=pb.start();
             if(closed){child.destroy();return;}
             out=new PrintWriter(new OutputStreamWriter(child.getOutputStream(),"UTF-8"),true);
-            send(1,"initialize",obj("clientInfo",obj("name","md3_phone","version","0.1")));
+            send(1,"initialize",obj("clientInfo",obj("name","md3_phone","version","0.3")));
             BufferedReader reader=new BufferedReader(new InputStreamReader(child.getInputStream(),"UTF-8"));
             String line;
             while((line=reader.readLine())!=null && !closed) {
@@ -114,7 +166,7 @@ public class Probe extends Activity {
             error="Codex завершился. Код "+child.waitFor();
         } catch(Exception ex){error+=" "+ex.getClass().getSimpleName();}
         String finalError=error;
-        runOnUiThread(()->{if(!closed)status.setText(finalError);});
+        runOnUiThread(()->{if(!closed){ready=false;finishWait();status.setText(finalError);}});
     }
     void account(){send(2,"account/read",obj("refreshToken",false));}
     void receive(JSONObject m){
@@ -125,13 +177,14 @@ public class Probe extends Activity {
                 String report="Шаг "+id+" · RPC "+(err==null?0:err.optInt("code"))+" · "+
                     NetworkCheck.reason(err==null?"":err.optString("message"));
                 if(id==3){
+                    finishWait();
                     String details=report+"\nCA "+roots+" · "+relay.auth;
                     status.setText(details+"\nПроверяю соединение…");
                     new Thread(()->{
                         String result=NetworkCheck.check();
                         runOnUiThread(()->{if(!closed){
                             status.setText(details+"\n"+result);
-                            login.setEnabled(true);
+                            login.setEnabled(true);device.setEnabled(true);
                         }});
                     }).start();
                 }else status.setText(report);
@@ -143,28 +196,50 @@ public class Probe extends Activity {
                 return;
             }
             JSONObject r=m.optJSONObject("result");
-            if(id==1){send(0,"initialized",obj());account();}
+            if(id==1){ready=true;send(0,"initialized",obj());account();}
             if(id==2){
                 JSONObject a=r.optJSONObject("account");
                 boolean ok=a!=null && "chatgpt".equals(a.optString("type"));
+                signedIn=ok;
+                if(!ok && pending){
+                    timer.removeCallbacks(poll);
+                    attempts++;
+                    if(confirmed || attempts>=3)status.setText(confirmed?
+                        "Сайт подтвердил вход. Проверяю сохранение сеанса…":
+                        "Жду подтверждения от Codex. Новый код не нужен.");
+                    if(attempts<40 && resumed)timer.postDelayed(poll,3000);
+                    if(attempts>=40)status.setText("Сеанс пока не найден. Нажмите «Проверить вход» или отмените ожидание.");
+                    return;
+                }
+                finishWait();
                 login.setEnabled(a==null);
-                open.setVisibility(View.GONE);
+                device.setEnabled(a==null);
                 test.setEnabled(ok);
+                check.setEnabled(!ok);
                 logout.setVisibility(a==null?View.GONE:View.VISIBLE);
-                status.setText(ok?"Вход подтверждён. Тест расходует лимит Codex.":"Для проверки нужен вход через ChatGPT.");
+                status.setText(ok?"Вход подтверждён. Тест расходует лимит Codex.":
+                    (!failure.isEmpty()?failure:"Выберите вход через браузер."));
+                if(ok)failure="";
             }
             if(id==3){
-                Uri uri=Uri.parse(r.getString("verificationUrl"));
+                if(!pending)return;
+                boolean browser="chatgpt".equals(r.optString("type"));
+                Uri uri=Uri.parse(r.getString(browser?"authUrl":"verificationUrl"));
                 if(!"https".equals(uri.getScheme()) || !("auth.openai.com".equals(uri.getAuthority()) || "chatgpt.com".equals(uri.getAuthority()))) {
-                    status.setText("Неизвестный адрес входа. Остановлено.");return;
+                    finishWait();status.setText("Неизвестный адрес входа. Остановлено.");return;
                 }
                 loginId=r.getString("loginId");
-                status.setText("Код для сайта OpenAI\n"+r.getString("userCode")+"\nПосле подтверждения вернитесь сюда.");
+                check.setEnabled(true);
+                status.setText(browser?"Подтвердите вход в браузере и вернитесь в MD3.":
+                    "Код для сайта OpenAI\n"+r.getString("userCode")+"\nПосле подтверждения вернитесь сюда.");
                 open.setVisibility(View.VISIBLE);
                 open.setOnClickListener(v->{
+                    try {startForegroundService(new Intent(this,LoginWait.class));}
+                    catch(RuntimeException ignored){}
                     try {startActivity(new Intent(Intent.ACTION_VIEW,uri));}
                     catch(android.content.ActivityNotFoundException e){status.append("\nНужен браузер.");}
                 });
+                if(browser && resumed)open.performClick();
             }
             if(id==4){
                 thread=r.getJSONObject("thread").getString("id");
@@ -175,10 +250,16 @@ public class Probe extends Activity {
             JSONObject p=m.optJSONObject("params");
             if(p==null)return;
             String method=m.optString("method");
-            if(method.equals("account/login/completed") && !loginId.isEmpty() && loginId.equals(p.optString("loginId"))){
-                if(p.optBoolean("success"))account();
-                else {status.setText("Вход не завершён. Повторите попытку.");login.setEnabled(true);open.setVisibility(View.GONE);}
+            if(method.equals("account/login/completed") && pending &&
+               (p.isNull("loginId") || loginId.equals(p.optString("loginId")))){
+                confirmed=p.optBoolean("success");
+                if(!confirmed){
+                    failure="Вход не завершён · "+NetworkCheck.reason(p.optString("error"))+" · "+relay.auth;
+                    finishWait();
+                }
+                account();
             }
+            if(method.equals("account/updated") && pending)account();
             if(thread.isEmpty() || !thread.equals(p.optString("threadId")))return;
             if(method.equals("item/completed")){
                 JSONObject item=p.getJSONObject("item");
@@ -193,6 +274,7 @@ public class Probe extends Activity {
     }
     @Override protected void onDestroy(){
         closed=true;
+        finishWait();
         if(child!=null)child.destroy();
         worker.shutdownNow();
         if(relay!=null)new Thread(()->{try{relay.close();}catch(IOException ignored){}}).start();

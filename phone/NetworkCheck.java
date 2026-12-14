@@ -43,6 +43,9 @@ final class NetworkCheck {
 
     static String reason(String raw) {
         String s=raw.toLowerCase(java.util.Locale.ROOT);
+        if(s.contains("persist")||s.contains("keyring")||s.contains("storage"))return "сохранение сессии";
+        if(s.contains("expired"))return "истёк срок входа";
+        if(s.contains("exchange"))return "обмен подтверждения";
         if(s.contains("experimental")||s.contains("unsupported")||s.contains("unknown variant"))return "протокол";
         if(s.contains("certificate")||s.contains("tls"))return "сертификаты TLS";
         if(s.contains("timeout")||s.contains("timed out"))return "тайм-аут";

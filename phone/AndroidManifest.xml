@@ -1,8 +1,10 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.huecoder.md3agent.probe" android:versionCode="2" android:versionName="0.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.huecoder.md3agent.probe" android:versionCode="3" android:versionName="0.3">
  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
- <application android:allowBackup="false" android:extractNativeLibs="true" android:label="MD3 · Вход 0.2" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-  <activity android:name=".Probe" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <application android:allowBackup="false" android:extractNativeLibs="true" android:label="MD3 · Вход 0.3" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+  <service android:name=".LoginWait" android:exported="false" android:foregroundServiceType="shortService"/>
+  <activity android:name=".Probe" android:launchMode="singleTask" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
  </application>
