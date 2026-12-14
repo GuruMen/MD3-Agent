@@ -16,10 +16,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: ./gradlew --no-daemon :app:assembleDebug
+      - run: bash phone/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: MD3-ChatGPT-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: MD3-Phone
+          path: phone/MD3-Phone.apk
           if-no-files-found: error
           retention-days: 1

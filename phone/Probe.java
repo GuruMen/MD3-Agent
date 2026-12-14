@@ -1,0 +1,180 @@
+package dev.huecoder.md3agent.probe;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import android.net.Uri;
+import android.content.Intent;
+import org.json.*;
+import java.io.*;
+import java.util.concurrent.*;
+
+public class Probe extends Activity {
+    TextView status;
+    Button login, test, open, logout;
+    final ExecutorService worker = Executors.newSingleThreadExecutor();
+    volatile Process child;
+    volatile boolean closed;
+    Relay relay;
+    PrintWriter out;
+    String loginId="", thread="", answer="";
+    LinearLayout layout;
+
+    Button button(String text, Runnable task) {
+        Button b=new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(v -> task.run());
+        layout.addView(b);
+        return b;
+    }
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        layout=new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad=(int)(24*getResources().getDisplayMetrics().density);
+        layout.setPadding(pad,pad*3,pad,pad);
+        TextView title=new TextView(this);
+        title.setText("MD3  /  ChatGPT");
+        title.setTextSize(26);
+        layout.addView(title);
+        status=new TextView(this);
+        status.setTextSize(18);
+        status.setPadding(0,pad,0,pad);
+        status.setText("Запускаю Codex на телефоне…");
+        layout.addView(status);
+        login=button("Войти через ChatGPT",()-> {
+            login.setEnabled(false);
+            status.setText("Запрашиваю код устройства…");
+            send(3,"account/login/start",obj("type","chatgptDeviceCode"));
+        });
+        login.setEnabled(false);
+        open=button("Открыть сайт OpenAI",()->{});
+        open.setVisibility(View.GONE);
+        test=button("Отправить один тестовый запрос",()->{
+            test.setEnabled(false);
+            status.setText("Ожидаю ответ…");
+            send(4,"thread/start",obj("ephemeral",true,"sandbox","read-only","approvalPolicy","never"));
+        });
+        test.setEnabled(false);
+        logout=button("Выйти из ChatGPT",()->send(6,"account/logout",obj()));
+        logout.setVisibility(View.GONE);
+        button("Перезапустить",this::recreate);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(layout);
+        setContentView(scroll);
+        new Thread(this::start).start();
+    }
+    static JSONObject obj(Object... pairs) {
+        JSONObject o=new JSONObject();
+        try { for(int i=0;i<pairs.length;i+=2) o.put((String)pairs[i],pairs[i+1]); }
+        catch(JSONException ex) { throw new IllegalArgumentException(ex); }
+        return o;
+    }
+    void send(int id,String method,JSONObject params) {
+        JSONObject o=obj("method",method,"params",params);
+        if(id>0) try {o.put("id",id);} catch(JSONException ignored){}
+        if(!closed) worker.execute(()->out.println(o.toString()));
+    }
+    void start() {
+        String error="Не удалось запустить Codex на этом Android.";
+        try (Relay tunnel=new Relay()) {
+            relay=tunnel;
+            File home=getFilesDir();
+            File work=new File(home,"empty");
+            work.mkdirs();
+            ProcessBuilder pb=new ProcessBuilder(getApplicationInfo().nativeLibraryDir+"/libcodex.so","app-server","--listen", "stdio://");
+            pb.directory(work);
+            pb.environment().put("HOME",home.toString());
+            pb.environment().put("CODEX_HOME",home.toString());
+            pb.environment().put("TMPDIR",getCacheDir().toString());
+            pb.environment().put("HTTPS_PROXY",tunnel.url());
+            pb.environment().put("NO_PROXY","localhost,127.0.0.1");
+            pb.redirectError(new File("/dev/null"));
+            child=pb.start();
+            if(closed){child.destroy();return;}
+            out=new PrintWriter(new OutputStreamWriter(child.getOutputStream(),"UTF-8"),true);
+            send(1,"initialize",obj("clientInfo",obj("name","md3_phone","version","0.1")));
+            BufferedReader reader=new BufferedReader(new InputStreamReader(child.getInputStream(),"UTF-8"));
+            String line;
+            while((line=reader.readLine())!=null && !closed) {
+                JSONObject msg=new JSONObject(line);
+                runOnUiThread(()->{if(!closed) receive(msg);});
+            }
+            error="Codex завершился. Код "+child.waitFor();
+        } catch(Exception ex){error+=" "+ex.getClass().getSimpleName();}
+        String finalError=error;
+        runOnUiThread(()->{if(!closed)status.setText(finalError);});
+    }
+    void account(){send(2,"account/read",obj("refreshToken",false));}
+    void receive(JSONObject m){
+        try {
+            int id=m.optInt("id",-1);
+            if(m.has("error")){
+                status.setText("Ошибка Codex на шаге "+id+". Проверьте сеть и перезапустите.");
+                return;
+            }
+            if(m.has("method") && m.has("id")){
+                status.setText("Запрос инструмента отклонён.");
+                worker.execute(()->out.println(obj("id",m.opt("id"),"error",obj("code",-32601,"message","Unsupported"))));
+                return;
+            }
+            JSONObject r=m.optJSONObject("result");
+            if(id==1){send(0,"initialized",obj());account();}
+            if(id==2){
+                JSONObject a=r.optJSONObject("account");
+                boolean ok=a!=null && "chatgpt".equals(a.optString("type"));
+                login.setEnabled(a==null);
+                open.setVisibility(View.GONE);
+                test.setEnabled(ok);
+                logout.setVisibility(a==null?View.GONE:View.VISIBLE);
+                status.setText(ok?"Вход подтверждён. Тест расходует лимит Codex.":"Для проверки нужен вход через ChatGPT.");
+            }
+            if(id==3){
+                Uri uri=Uri.parse(r.getString("verificationUrl"));
+                if(!"https".equals(uri.getScheme()) || !("auth.openai.com".equals(uri.getAuthority()) || "chatgpt.com".equals(uri.getAuthority()))) {
+                    status.setText("Неизвестный адрес входа. Остановлено.");return;
+                }
+                loginId=r.getString("loginId");
+                status.setText("Код для сайта OpenAI\n"+r.getString("userCode")+"\nПосле подтверждения вернитесь сюда.");
+                open.setVisibility(View.VISIBLE);
+                open.setOnClickListener(v->{
+                    try {startActivity(new Intent(Intent.ACTION_VIEW,uri));}
+                    catch(android.content.ActivityNotFoundException e){status.append("\nНужен браузер.");}
+                });
+            }
+            if(id==4){
+                thread=r.getJSONObject("thread").getString("id");
+                answer="";
+                send(5,"turn/start",obj("threadId",thread,"input",new JSONArray().put(obj("type","text","text","Без инструментов ответь ровно: MD3 OK"))));
+            }
+            if(id==6){thread="";account();}
+            JSONObject p=m.optJSONObject("params");
+            if(p==null)return;
+            String method=m.optString("method");
+            if(method.equals("account/login/completed") && !loginId.isEmpty() && loginId.equals(p.optString("loginId"))){
+                if(p.optBoolean("success"))account();
+                else {status.setText("Вход не завершён. Повторите попытку.");login.setEnabled(true);open.setVisibility(View.GONE);}
+            }
+            if(thread.isEmpty() || !thread.equals(p.optString("threadId")))return;
+            if(method.equals("item/completed")){
+                JSONObject item=p.getJSONObject("item");
+                if("agentMessage".equals(item.optString("type")))answer=item.getString("text");
+            }
+            if(method.equals("turn/completed")){
+                boolean ok="completed".equals(p.getJSONObject("turn").optString("status"));
+                status.setText(ok&&!answer.isEmpty()?"Ответ модели: "+answer:"Ответ не получен.");
+                thread="";
+            }
+        }catch(Exception ex){status.setText("Неожиданный ответ Codex.");}
+    }
+    @Override protected void onDestroy(){
+        closed=true;
+        if(child!=null)child.destroy();
+        worker.shutdownNow();
+        if(relay!=null)new Thread(()->{try{relay.close();}catch(IOException ignored){}}).start();
+        super.onDestroy();
+    }
+}
