@@ -2,6 +2,7 @@ name: MD3 debug probe
 on:
   push:
     branches: [feat/chatgpt-auth]
+    paths: ["phone/**"]
 permissions:
   contents: read
 jobs:
