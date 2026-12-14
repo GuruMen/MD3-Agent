@@ -39,6 +39,7 @@ android {
     }
 
     buildTypes {
+        debug { applicationIdSuffix = ".poc" }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
