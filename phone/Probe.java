@@ -16,7 +16,8 @@ public class Probe extends Activity {
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     volatile Process child;
     volatile boolean closed;
-    Relay relay;
+    volatile Relay relay;
+    int roots;
     PrintWriter out;
     String loginId="", thread="", answer="";
     LinearLayout layout;
@@ -37,7 +38,7 @@ public class Probe extends Activity {
         int pad=(int)(24*getResources().getDisplayMetrics().density);
         layout.setPadding(pad,pad*3,pad,pad);
         TextView title=new TextView(this);
-        title.setText("MD3  /  ChatGPT");
+        title.setText("MD3  /  ChatGPT 0.2");
         title.setTextSize(26);
         layout.addView(title);
         status=new TextView(this);
@@ -87,6 +88,13 @@ public class Probe extends Activity {
             work.mkdirs();
             ProcessBuilder pb=new ProcessBuilder(getApplicationInfo().nativeLibraryDir+"/libcodex.so","app-server","--listen", "stdio://");
             pb.directory(work);
+            File ca=new File(getCacheDir(),"trusted-roots.crt");
+            try {roots=NetworkCheck.roots(ca);} catch(Exception ignored){roots=0;}
+            if(roots>0){
+                pb.environment().put("SSL_CERT_FILE",ca.toString());
+                pb.environment().put("CODEX_CA_CERTIFICATE",ca.toString());
+            }
+            pb.environment().put("https_proxy",tunnel.url());
             pb.environment().put("HOME",home.toString());
             pb.environment().put("CODEX_HOME",home.toString());
             pb.environment().put("TMPDIR",getCacheDir().toString());
@@ -113,7 +121,20 @@ public class Probe extends Activity {
         try {
             int id=m.optInt("id",-1);
             if(m.has("error")){
-                status.setText("Ошибка Codex на шаге "+id+". Проверьте сеть и перезапустите.");
+                JSONObject err=m.optJSONObject("error");
+                String report="Шаг "+id+" · RPC "+(err==null?0:err.optInt("code"))+" · "+
+                    NetworkCheck.reason(err==null?"":err.optString("message"));
+                if(id==3){
+                    String details=report+"\nCA "+roots+" · "+relay.auth;
+                    status.setText(details+"\nПроверяю соединение…");
+                    new Thread(()->{
+                        String result=NetworkCheck.check();
+                        runOnUiThread(()->{if(!closed){
+                            status.setText(details+"\n"+result);
+                            login.setEnabled(true);
+                        }});
+                    }).start();
+                }else status.setText(report);
                 return;
             }
             if(m.has("method") && m.has("id")){

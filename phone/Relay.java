@@ -7,6 +7,7 @@ import java.util.concurrent.*;
 // The static Linux binary cannot use Android's DNS resolver directly.
 // Tunnel encrypted HTTPS only. Never inspect TLS or log the payload.
 final class Relay implements Closeable {
+    volatile String auth="нет соединения";
     final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
     final ExecutorService pool = Executors.newCachedThreadPool();
     final java.util.Set<Socket> active = ConcurrentHashMap.newKeySet();
@@ -21,9 +22,9 @@ final class Relay implements Closeable {
     }
     String url() { return "http://127.0.0.1:" + server.getLocalPort(); }
     void handle(Socket local) {
-        Socket remote = new Socket();
-        active.add(remote);
-        try (Socket l = local; Socket r = remote) {
+        Socket remote = null;
+        boolean isAuth=false;
+        try (Socket l = local) {
             l.setSoTimeout(10000);
             InputStream in = l.getInputStream();
             StringBuilder h = new StringBuilder();
@@ -36,13 +37,39 @@ final class Relay implements Closeable {
             String[] first = h.toString().split(" ", 3);
             if (first.length != 3 || !first[0].equals("CONNECT") ||
                 !first[1].matches("([a-z0-9-]+\\.)*(openai\\.com|chatgpt\\.com):443")) return;
-            r.connect(new InetSocketAddress(first[1].split(":")[0],443),15000);
+            String host=first[1].split(":")[0];
+            isAuth=host.equals("auth.openai.com");
+            if(isAuth)auth="DNS";
+            InetAddress[] addresses=InetAddress.getAllByName(host);
+            if(isAuth)auth="TCP";
+            for(InetAddress address:addresses) {
+                if(server.isClosed())return;
+                remote=new Socket();
+                active.add(remote);
+                try {
+                    remote.connect(new InetSocketAddress(address,443),5000);
+                    break;
+                } catch(IOException e){
+                    if(isAuth)auth=e.getClass().getSimpleName();
+                    active.remove(remote);
+                    remote.close();
+                    remote=null;
+                }
+            }
+            if(remote==null)return;
+            final Socket r=remote;
+            if(isAuth)auth="TCP OK";
             l.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes("US-ASCII"));
             l.setSoTimeout(0);
             pool.execute(() -> copy(l,r));
             copy(r,l);
         } catch (IOException ignored) {
-        } finally { active.remove(local); active.remove(remote); }
+            if(isAuth)auth=ignored.getClass().getSimpleName();
+        } finally { active.remove(local);
+            if(remote!=null){
+                active.remove(remote);
+                try { remote.close(); } catch(IOException ignored){}
+            } }
     }
     static void copy(Socket from, Socket to) {
         try {
