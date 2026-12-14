@@ -54,6 +54,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.MD3Agent">
+        <service android:name=".LoginWait" android:exported="false" android:foregroundServiceType="shortService"/>
 
         <activity
             android:name=".MainActivity"

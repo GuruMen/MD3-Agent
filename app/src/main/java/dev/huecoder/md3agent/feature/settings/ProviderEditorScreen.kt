@@ -72,6 +72,8 @@ fun ProviderEditorScreen(providerId: String?, onDone: () -> Unit) {
                             auth = current.chatGptAuth,
                             state = signIn,
                             onSignIn = viewModel::startSignIn,
+                            onBrowser = viewModel::startBrowser,
+                            saved = !current.authChanged,
                             onCancel = viewModel::cancelSignIn,
                             onSignOut = viewModel::signOut,
                             shape = shape,

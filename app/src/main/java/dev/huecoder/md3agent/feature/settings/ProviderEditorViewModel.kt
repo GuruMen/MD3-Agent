@@ -73,6 +73,7 @@ data class ProviderForm(
 
 sealed interface SignInState {
     data object Idle : SignInState
+    data object Browser : SignInState
     data object Requesting : SignInState
     data class Waiting(val code: DeviceCode) : SignInState
     data class Failed(val reason: String) : SignInState
@@ -117,18 +118,48 @@ class ProviderEditorViewModel(
 
     fun edit(transform: (ProviderForm) -> ProviderForm) = draft.edit(transform)
 
-    fun startSignIn() {
-        signInJob?.cancel()
+    fun startSignIn() = signIn(null)
+    fun startBrowser(open: (String) -> Unit) = signIn(open)
+
+    private fun signIn(open: ((String) -> Unit)?) {
+        if (signInJob?.isActive == true) return
+        val initial = draft.current ?: return
         signInJob = viewModelScope.launch {
             _signIn.value = SignInState.Requesting
             try {
-                val code = chatGptAuth.requestDeviceCode()
-                _signIn.value = SignInState.Waiting(code)
-                val auth = chatGptAuth.awaitSignIn(code)
-                draft.edit { it.signedIn(auth) }
+                val auth = if (open != null) {
+                    _signIn.value = SignInState.Browser
+                    chatGptAuth.signInWithBrowser(open)
+                } else {
+                    val code = chatGptAuth.requestDeviceCode()
+                    _signIn.value = SignInState.Waiting(code)
+                    chatGptAuth.awaitSignIn(code)
+                }
+                val current = draft.current ?: return@launch
+                if (!current.subscription || current.id != initial.id) {
+                    _signIn.value = SignInState.Idle
+                    return@launch
+                }
+                val signed = current.signedIn(auth)
+                if (initial.isNew) {
+                    val profile = signed.toProfile(null)
+                    settings.upsertProvider(profile)
+                    draft.load(signed.copy(isNew = false, authChanged = false))
+                    appScope.launch { catalog.refreshQuietly(profile) }
+                } else draft.edit { it.signedIn(auth) }
                 _signIn.value = SignInState.Idle
-            } catch (e: ProviderException) {
-                _signIn.value = SignInState.Failed(e.message.orEmpty())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _signIn.value = SignInState.Failed(when(e) {
+                    is java.net.BindException -> "Вход уже открыт. Закройте предыдущую попытку."
+                    is java.net.SocketTimeoutException -> "Время ожидания истекло."
+                    is ProviderException.Network -> "Нет связи с сервисом входа."
+                    is ProviderException.Http -> "Сервис входа отклонил запрос."
+                    is ProviderException.MalformedResponse -> "Не удалось подтвердить профиль."
+                    is java.io.IOException -> "Ошибка соединения или сохранения."
+                    else -> "Не удалось завершить вход."
+                })
             }
         }
     }
@@ -152,7 +183,7 @@ class ProviderEditorViewModel(
     }
 
     fun delete(onDeleted: () -> Unit) {
-        val id = providerId ?: return onDeleted()
+        val id = draft.current?.id ?: return onDeleted()
         viewModelScope.launch {
             settings.deleteProvider(id)
             catalog.forget(id)

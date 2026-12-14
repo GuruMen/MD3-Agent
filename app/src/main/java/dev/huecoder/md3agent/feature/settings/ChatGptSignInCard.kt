@@ -19,17 +19,32 @@ internal fun ChatGptSignInCard(
     auth: ChatGptAuth?,
     state: SignInState,
     onSignIn: () -> Unit,
+    onBrowser: ((String) -> Unit) -> Unit,
+    saved: Boolean,
     onCancel: () -> Unit,
     onSignOut: () -> Unit,
     shape: Shape,
 ) {
     val uriHandler = LocalUriHandler.current
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val service = android.content.Intent(app, dev.huecoder.md3agent.LoginWait::class.java)
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose { if (state is SignInState.Browser) app.stopService(service) }
+    }
     when {
         auth != null -> SettingCard(
             icon = MaterialSymbols.Rounded.Key,
             title = stringResource(R.string.chatgpt_signed_in),
+            summary = if (saved) "Профиль сохранён" else "Нажмите «Сохранить»",
             shape = shape,
             trailing = { TextButton(onClick = onSignOut) { Text(stringResource(R.string.chatgpt_sign_out)) } },
+        )
+        state is SignInState.Browser -> SettingCard(
+            icon = MaterialSymbols.Rounded.Key,
+            title = "Ожидаю подтверждения в браузере",
+            summary = "После входа вернитесь в MD3 Agent",
+            shape = shape,
+            trailing = { TextButton(onClick = onCancel) { Text(stringResource(R.string.chatgpt_cancel)) } },
         )
         state is SignInState.Waiting -> SettingCard(
             icon = MaterialSymbols.Rounded.Key,
@@ -52,11 +67,18 @@ internal fun ChatGptSignInCard(
         else -> SettingCard(
             icon = MaterialSymbols.Rounded.Key,
             title = stringResource(R.string.chatgpt_sign_in_title),
-            summary = (state as? SignInState.Failed)?.let { stringResource(R.string.chatgpt_sign_in_failed) }
+            summary = (state as? SignInState.Failed)?.reason
                 ?: stringResource(R.string.chatgpt_sign_in_summary),
             summaryColor = if (state is SignInState.Failed) MaterialTheme.colorScheme.error else null,
             shape = shape,
-            onClick = onSignIn,
+            below = {
+                androidx.compose.foundation.layout.Column {
+                    FilledTonalButton(onClick = { onBrowser { url -> runCatching { app.startForegroundService(service) }; uriHandler.openUri(url) } }) {
+                        Text("Войти через браузер без кода")
+                    }
+                    TextButton(onClick = onSignIn) { Text("Войти по коду") }
+                }
+            },
         )
     }
 }

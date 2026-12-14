@@ -17,4 +17,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: ./gradlew --no-daemon :app:assembleDebug --info
+      - run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --tests "*.BrowserLoginTest"
+      - name: Verify debug APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MD3-Agent-0.4.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify MD3-Agent-0.4.apk
+          sha256sum MD3-Agent-0.4.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MD3-Agent-0.4
+          path: MD3-Agent-0.4.apk
+          retention-days: 1

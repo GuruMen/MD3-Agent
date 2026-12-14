@@ -39,7 +39,7 @@ android {
     }
 
     buildTypes {
-        debug { applicationIdSuffix = ".poc" }
+        debug { applicationIdSuffix = ".chatgpt"; versionNameSuffix = "-chatgpt.0.4" }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

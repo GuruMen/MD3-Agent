@@ -38,6 +38,19 @@ class ChatGptAuthClient(
     private val httpClients: HttpClientProvider,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    suspend fun signInWithBrowser(open: (String) -> Unit): ChatGptAuth {
+        val login = BrowserLogin()
+        val code = login.await(open)
+        val form = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("client_id", CLIENT_ID)
+            .add("redirect_uri", login.redirect)
+            .add("code", code)
+            .add("code_verifier", login.verifier)
+            .build()
+        return authFrom(post(TOKEN_URL, form).requireSuccess(), previous = null)
+    }
+
     suspend fun requestDeviceCode(): DeviceCode {
         val reply = post(DEVICE_CODE_URL, jsonBody { put("client_id", CLIENT_ID) })
         if (reply.code == HTTP_NOT_FOUND) throw ProviderException.InvalidConfiguration("Sign in with a code is not available for this account")
