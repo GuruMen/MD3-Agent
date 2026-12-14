@@ -17,7 +17,7 @@ public class Probe extends Activity {
     int attempts;
     String failure="";
     final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
-    final Runnable poll=()->{if(!closed && resumed && pending)account();};
+    final Runnable poll=()->{if(!this.closed && resumed && pending)account();};
 
     void begin(String type){
         if(!ready || pending || signedIn)return;
